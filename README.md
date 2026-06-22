@@ -1,1 +1,153 @@
 # PagedAttention-inference
+
+A dependency-light, **CPU-runnable reference implementation of PagedAttention** —
+the KV-cache memory-management technique that powers [vLLM](https://github.com/vllm-project/vllm)
+and is now standard across production LLM serving stacks. This repo is a
+"mini-vLLM": it reproduces the parts of an industrial inference engine that
+actually make PagedAttention valuable, in ~1.5k lines of pure NumPy, with the
+correctness of the paging machinery **proven by tests** rather than asserted.
+
+> **Why it matters.** In naive LLM serving, each request reserves a contiguous
+> KV-cache region sized for its *maximum* possible length. Real requests are
+> short and variable, so 60–80% of that memory is wasted on internal
+> fragmentation, which caps how many requests you can batch — and batch size is
+> what determines serving throughput. PagedAttention stores the KV cache in
+> fixed-size **blocks** (like OS virtual-memory pages) mapped through a
+> per-sequence **block table**, so memory is allocated on demand and shared
+> across requests. This is the single biggest lever in modern LLM inference
+> economics.
+
+---
+
+## What's implemented
+
+This is a faithful, end-to-end serving engine, not just an attention kernel:
+
+| Component | File | What it does |
+|---|---|---|
+| **Paged attention kernel** | `attention.py` | Causal attention reading KV from non-contiguous physical blocks via a block table (prefill + decode). |
+| **Reference-counted block pool** | `block_allocator.py` | Page-frame allocator with ref counts enabling **copy-on-write**. |
+| **Block-space manager** | `block_manager.py` | Per-sequence block tables, on-demand growth, COW, **automatic prefix caching** (content-hashed blocks), and **swap** to a CPU tier. |
+| **Continuous-batching scheduler** | `scheduler.py` | FCFS admission under a token budget, per-step decode, and **preemption** by recompute or swap under memory pressure. |
+| **Tiny GPT model** | `model.py` | Decoder-only transformer with **grouped-query attention (GQA)**; offers both a paged/batched forward and a cache-free oracle forward. |
+| **LLMEngine** | `engine.py` | `add_request` / `step` / `generate`, wiring scheduler + paged KV cache + model + sampler. |
+
+Modern-serving features included: continuous (in-flight) batching, GQA,
+automatic prefix caching, copy-on-write prefix sharing, preemption-by-recompute,
+preemption-by-swap, and a configurable two-tier (GPU/CPU) block cache.
+
+## The correctness guarantee
+
+The central risk in any paged KV-cache implementation is a subtle indexing bug
+— a wrong block, head, offset, or mask — that silently corrupts a few tokens.
+This repo pins correctness down with an **equivalence oracle**:
+
+> Greedy generation through the full paged stack (continuous batching + paging +
+> prefix caching + preemption) is **bit-for-bit identical** to greedy generation
+> that recomputes the entire sequence from scratch every step with no cache at all.
+
+If any block were mismapped, the token streams would diverge. This is checked in
+`tests/test_engine_equivalence.py` for four configurations: plain paging, prefix
+caching on, preemption-by-recompute (tiny cache), and preemption-by-swap. The
+kernel itself is also checked directly against dense attention over deliberately
+shuffled, non-contiguous block tables (`tests/test_attention_correctness.py`).
+
+```bash
+pip install -e ".[dev]"
+pytest -q          # 18 tests, all CPU, < 2s
+```
+
+## Production-workflow benchmark
+
+`benchmarks/production_workload.py` replays a realistic multi-tenant trace —
+**Poisson arrivals** and a **ShareGPT-like heavy-tailed** distribution of prompt
+and output lengths — through the engine and measures the metric that justifies
+PagedAttention in production: KV-cache memory efficiency versus the naive
+baseline that pre-reserves `max_len` slots per in-flight request.
+
+```bash
+python -m benchmarks.production_workload --requests 120 --gpu-blocks 1024 --block-size 16
+```
+
+```
+============================================================
+PagedAttention production-workload benchmark
+============================================================
+requests served        : 120
+scheduler steps        : 258
+throughput             : 8.1 req/s, 387 tok/s
+preemptions            : 0
+------------------------------------------------------------
+KV-cache slots (total) : 16384
+peak paged occupancy   : 12240 slots (74.7% utilization)
+peak naive reservation : 245760 slots (reserve max_len per request)
+memory efficiency      : 20.1x less KV memory than naive pre-allocation
+============================================================
+```
+
+The paged cache runs at ~75% utilization while the naive scheme would need
+**~20× more KV memory** for the same concurrent workload — i.e. on the same
+hardware you fit ~20× the batch, which is the throughput multiplier vLLM is
+known for. (Shrink `--gpu-blocks` to push the engine into the preemption regime
+and watch the scheduler swap/recompute to make progress without OOM.)
+
+## Quickstart
+
+```python
+from pagedattn import LLMEngine, EngineConfig, SamplingParams
+from pagedattn.config import ModelConfig, CacheConfig
+
+engine = LLMEngine(EngineConfig(
+    model=ModelConfig(vocab_size=256, hidden_size=128, num_layers=4,
+                      num_heads=8, num_kv_heads=2),
+    cache=CacheConfig(block_size=16, num_gpu_blocks=512),
+))
+
+engine.add_request([10, 11, 12, 13], SamplingParams(max_tokens=32))
+engine.add_request([20, 21],          SamplingParams(max_tokens=16))
+while engine.has_unfinished():
+    for out in engine.step():
+        print(out.request_id, out.output_token_ids)
+```
+
+See `examples/quickstart.py` for a byte-tokenizer text demo.
+
+> **On "real data".** The model weights here are randomly initialised, so the
+> *generated text* is not meaningful — this repo deliberately focuses on the
+> serving/memory machinery, which is model-agnostic and the actual subject of
+> PagedAttention. The architecture loads cleanly onto real GPT-2-class weights
+> (learned positional embeddings, GQA-capable attention, tied embeddings); the
+> CPU/NumPy reference simply keeps the whole system reproducible in CI without a
+> GPU or network access.
+
+## How paging works here
+
+```
+Logical view (sequence)         Block table            Physical KV pool
+[t0 t1 t2 t3 | t4 t5 t6 t7 | t8] ──> [ #7, #3, #19 ] ──> #3  #7  #19 ... (non-contiguous)
+   block 0       block 1     b2
+
+write:  reshape_and_cache  -> scatter new tokens' K,V into their slots
+read :  gather via block table -> causal softmax attention (paged_attention)
+share:  fork() bumps ref_count; a write to a shared block triggers copy-on-write
+grow :  append_slots() allocates a new physical block only when the last fills
+```
+
+## Layout
+
+```
+pagedattn/      core engine (config, blocks, allocator, manager, kv cache,
+                attention kernel, model, sampler, scheduler, engine, tokenizer)
+tests/          unit tests + the end-to-end equivalence oracle
+benchmarks/     production-workload trace replay + memory-efficiency report
+examples/       quickstart
+```
+
+## References
+
+- Kwon et al., *Efficient Memory Management for Large Language Model Serving with
+  PagedAttention* (SOSP 2023) — the vLLM paper.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
