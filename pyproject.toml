@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pagedattn"
+version = "0.1.0"
+description = "A dependency-light, CPU-runnable reference implementation of PagedAttention inference (a mini-vLLM)."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+authors = [{ name = "Abhishek Mittal" }]
+keywords = ["paged-attention", "kv-cache", "llm-inference", "vllm", "continuous-batching"]
+dependencies = ["numpy>=1.24"]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[tool.setuptools]
+packages = ["pagedattn"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
