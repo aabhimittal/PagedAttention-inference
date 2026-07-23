@@ -133,6 +133,26 @@ share:  fork() bumps ref_count; a write to a shared block triggers copy-on-write
 grow :  append_slots() allocates a new physical block only when the last fills
 ```
 
+## Interactive demo (Cloudflare Worker + free GPU)
+
+`web/` is an edge-hosted playground that ships on Cloudflare's **free** plan
+(`cd web && npm install && npx wrangler login && npm run deploy`). It serves:
+
+- an **interactive visualizer** of the paging machinery — a TypeScript port of
+  the block allocator / block tables / continuous-batching scheduler, animating
+  physical KV blocks per request, occupancy, preemptions, and the memory-vs-naive
+  efficiency number;
+- an **edge attention-correctness check** (paged == dense, `maxAbsDiff = 0`); and
+- **real GPU-backed generation via Workers AI** (`@cf/meta/llama-3.1-8b-instruct`,
+  free 10,000 neurons/day).
+
+> Honest scoping: Cloudflare's free GPU (Workers AI) runs *Cloudflare-hosted*
+> models via `env.AI.run(...)`; it cannot execute this repo's own kernels
+> (Workers/Pages are CPU-only). So the demo runs the paging **logic** and the
+> attention **check** at the edge and uses Workers AI for the real GPU
+> **inference** — the technique visualized next to the inference it powers. See
+> [`web/README.md`](web/README.md).
+
 ## Layout
 
 ```
@@ -141,6 +161,7 @@ pagedattn/      core engine (config, blocks, allocator, manager, kv cache,
 tests/          unit tests + the end-to-end equivalence oracle
 benchmarks/     production-workload trace replay + memory-efficiency report
 examples/       quickstart
+web/            Cloudflare Worker: interactive visualizer + Workers AI generation
 ```
 
 ## References

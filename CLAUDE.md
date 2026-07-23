@@ -32,6 +32,16 @@ preemption — not a state-of-the-art model. Core package: `pagedattn/`.
 - Production benchmark: `python -m benchmarks.production_workload --requests 120 --gpu-blocks 1024`
   - Push into the preemption regime with a small cache, e.g. `--gpu-blocks 96`.
 
+## Web demo (`web/`, Cloudflare Worker — separate from the Python core)
+- A TypeScript port of the paging core + an interactive visualizer, plus real
+  generation via **Workers AI** (Cloudflare's free GPU tier, 10k neurons/day).
+- Keep it a faithful mirror of `pagedattn/`; do not let the two diverge in logic.
+- Cloudflare's free GPU runs *Cloudflare's own* models via `env.AI.run(...)`; it
+  **cannot** run this repo's kernels (Workers/Pages are CPU-only). Frame it that
+  way — the demo visualizes the technique and uses Workers AI for real inference.
+- Local: `cd web && npm install && npm run dev`. Deploy: `npm run deploy`
+  (needs `wrangler login`). Typecheck: `npm run typecheck`.
+
 ## Git
 - Develop on `claude/paged-attention-inference-x84eyi` (or as instructed).
 - Run `pytest -q` before committing. Do not open a PR unless asked.
