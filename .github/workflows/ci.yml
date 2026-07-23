@@ -27,3 +27,23 @@ jobs:
         run: |
           python -m examples.quickstart
           python -m benchmarks.production_workload --requests 40 --gpu-blocks 512
+
+  gpu-backend:
+    # Exercises the PyTorch backend on CPU (CUDA path is identical). Kept in a
+    # separate job so the numpy-only core matrix stays fast.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install core + CPU torch + transformers
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers tokenizers
+      - name: Run torch backend + GPT-2 mapping tests
+        run: pytest -q tests/test_torch_backend.py tests/test_gpt2_mapping.py
+      - name: Smoke-test GPU benchmark (CPU)
+        run: python -m benchmarks.gpu_workload --requests 16 --gpu-blocks 256 --device cpu

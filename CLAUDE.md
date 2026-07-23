@@ -32,6 +32,20 @@ preemption — not a state-of-the-art model. Core package: `pagedattn/`.
 - Production benchmark: `python -m benchmarks.production_workload --requests 120 --gpu-blocks 1024`
   - Push into the preemption regime with a small cache, e.g. `--gpu-blocks 96`.
 
+## GPU backend (`pagedattn_gpu/`, PyTorch — optional, separate from core)
+- Reuses the pure-Python scheduler/block-manager from `pagedattn/` unchanged;
+  only KV cache, attention, and model forward are torch (CPU or CUDA). Keep the
+  two backends behavior-identical — mirror any core numeric change here.
+- Torch/transformers live ONLY in this package and the `[gpu]`/`[hf]` extras;
+  never import them from `pagedattn/`.
+- Real GPT-2 loads via `GPTTorch.from_pretrained_gpt2` (needs network — use on
+  Colab/Kaggle, not the restricted web env). Mapping is verified against HF's
+  own forward in `tests/test_gpt2_mapping.py` (no download; builds from config).
+- Tests are `pytest.importorskip`-gated so core CI stays numpy-only. Run the GPU
+  path locally with CPU torch: `pip install -e ".[hf]"` then `pytest -q`.
+- Colab demo: `notebooks/colab_gpu_demo.ipynb`. GPU benchmark:
+  `python -m benchmarks.gpu_workload --requests 128 --gpu-blocks 2048`.
+
 ## Web demo (`web/`, Cloudflare Worker — separate from the Python core)
 - A TypeScript port of the paging core + an interactive visualizer, plus real
   generation via **Workers AI** (Cloudflare's free GPU tier, 10k neurons/day).

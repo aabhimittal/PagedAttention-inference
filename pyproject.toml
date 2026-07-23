@@ -15,9 +15,13 @@ dependencies = ["numpy>=1.24"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
+# GPU/PyTorch backend (Colab/Kaggle/Modal). CPU torch works too.
+gpu = ["torch>=2.0"]
+# Real GPT-2 weights for coherent generation on the torch backend.
+hf = ["torch>=2.0", "transformers>=4.30", "tokenizers>=0.13"]
 
 [tool.setuptools]
-packages = ["pagedattn"]
+packages = ["pagedattn", "pagedattn_gpu"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

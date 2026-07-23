@@ -133,6 +133,47 @@ share:  fork() bumps ref_count; a write to a shared block triggers copy-on-write
 grow :  append_slots() allocates a new physical block only when the last fills
 ```
 
+## Run on a real GPU (PyTorch backend)
+
+The paging + scheduling core is pure Python, so a **PyTorch backend**
+(`pagedattn_gpu/`) reuses it verbatim and runs the KV cache, attention kernel,
+and model forward on CPU or **CUDA** — the same serving stack on a real GPU.
+
+```python
+import torch
+from pagedattn import EngineConfig, SamplingParams
+from pagedattn_gpu import GPTTorch, TorchLLMEngine
+
+cfg = EngineConfig()                       # small demo model
+engine = TorchLLMEngine(cfg, model=GPTTorch(cfg.model),
+                        device="cuda" if torch.cuda.is_available() else "cpu")
+engine.add_request([10, 11, 12, 13], SamplingParams(max_tokens=32))
+while engine.has_unfinished():
+    for out in engine.step():
+        print(out.output_token_ids)
+```
+
+Real **GPT-2** loads directly (its architecture matches this one), so generation
+is genuinely coherent — the weight mapping is checked against Hugging Face's own
+forward to `<1e-3` logits in the test suite:
+
+```python
+gpt2, tok = GPTTorch.from_pretrained_gpt2("gpt2", device="cuda")   # needs network
+```
+
+- **One-click free GPU:** [`notebooks/colab_gpu_demo.ipynb`](notebooks/colab_gpu_demo.ipynb)
+  — install, prove paged == cache-free on the GPU, generate real GPT-2 text, and
+  benchmark. Runs on a free Colab T4 (also Kaggle / Modal).
+- **Benchmark:** `python -m benchmarks.gpu_workload --requests 128 --gpu-blocks 2048`
+  (reports throughput and, on CUDA, peak GPU memory).
+- **Install:** `pip install -e ".[gpu]"` (torch) or `".[hf]"` (torch + transformers
+  for real GPT-2). The NumPy core stays dependency-free; torch lives only in
+  `pagedattn_gpu/`.
+
+The torch backend carries the same correctness guarantee: paged generation is
+identical to cache-free recomputation, *and* it matches the proven NumPy oracle
+weight-for-weight (`tests/test_torch_backend.py`, skipped if torch is absent).
+
 ## Interactive demo (Cloudflare Worker + free GPU)
 
 `web/` is an edge-hosted playground that ships on Cloudflare's **free** plan
@@ -158,9 +199,12 @@ grow :  append_slots() allocates a new physical block only when the last fills
 ```
 pagedattn/      core engine (config, blocks, allocator, manager, kv cache,
                 attention kernel, model, sampler, scheduler, engine, tokenizer)
-tests/          unit tests + the end-to-end equivalence oracle
-benchmarks/     production-workload trace replay + memory-efficiency report
+pagedattn_gpu/  PyTorch backend (CPU/CUDA): reuses the core scheduler/paging,
+                torch KV cache + attention + model, real GPT-2 loader
+tests/          unit tests + equivalence oracle (numpy + torch + GPT-2 mapping)
+benchmarks/     production-workload trace replay + memory report; GPU benchmark
 examples/       quickstart
+notebooks/      colab_gpu_demo.ipynb — run on a free GPU end-to-end
 web/            Cloudflare Worker: interactive visualizer + Workers AI generation
 ```
 
