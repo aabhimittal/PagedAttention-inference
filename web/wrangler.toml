@@ -1,0 +1,9 @@
+name = "paged-attention-demo"
+main = "src/worker.ts"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+# Workers AI binding: gives the Worker `env.AI.run(...)` on Cloudflare's free
+# GPU tier (10,000 neurons/day). One AI binding per Worker.
+[ai]
+binding = "AI"
